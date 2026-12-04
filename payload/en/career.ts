@@ -102,13 +102,12 @@ const career: ICareer.Payload = {
             {
               type: 'paragraph',
               text:
-                'Change history (audit logs) was saved after commit on a separate async thread through an in-memory queue. Load testing with the production JVM settings (Serial GC, 1GB heap) surfaced three problems.',
+                'Change history (audit logs) was saved after commit on a separate async thread through an in-memory queue. Load testing with the production JVM settings (Serial GC, 1GB heap) surfaced two problems.',
             },
             {
               type: 'list',
               items: [
-                'Connection contention — the history thread shared the connection pool with requests, so from 50 concurrent savers **history held 8 of the 10 connections**, and save throughput was 26–40% lower than with history turned off.',
-                "Silent loss — history that couldn't get a connection within 30 seconds vanished, leaving only a log line (2 records with 200 concurrent savers). The save request itself succeeded, so **there was no way to know history was lost**.",
+                "Silent loss — the history thread shared the connection pool with requests, so history that couldn't get a connection within 30 seconds while save requests held them vanished, leaving only a log line (2 records with 200 concurrent savers). The save request itself succeeded, so **there was no way to know history was lost**.",
                 'Loss on shutdown — force-killing the server right after deleting 10,000 test-takers **lost 8,724 of the 8,725 records** waiting in the in-memory queue.',
               ],
             },
