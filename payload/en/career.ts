@@ -107,8 +107,8 @@ const career: ICareer.Payload = {
             {
               type: 'list',
               items: [
-                'Connection contention — the history thread shared the connection pool with requests, so from 50 concurrent savers **history held 8 of the 10 connections**, and save throughput was 26–40% lower than with history turned off.',
-                "Silent loss — history that couldn't get a connection within 30 seconds vanished, leaving only a log line (2 records with 200 concurrent savers). The save request itself succeeded, so **there was no way to know history was lost**.",
+                'Heavy save transaction — every sub-test save reloaded all sub-tests of the visit with their rawData (49KB per visit on average, up to 4.4MB) to recompute its state. Even with 10 examiners saving, about 13 of every 30 seconds went to GC, and meanwhile save requests **held their connections with the transaction open**.',
+                "Silent loss — the history thread shared the connection pool with requests, so history that couldn't get a connection within 30 seconds while save requests held them vanished, leaving only a log line (2 records with 200 concurrent savers). The save request itself succeeded, so **there was no way to know history was lost**.",
                 'Loss on shutdown — force-killing the server right after deleting 10,000 test-takers **lost 8,724 of the 8,725 records** waiting in the in-memory queue.',
               ],
             },
@@ -125,7 +125,8 @@ const career: ICareer.Payload = {
                 'Record in the same transaction — history is INSERTed into an outbox table inside the original transaction, so **if the change rolls back, so does the history, and if it commits, the history stays with it**.',
                 "S3 as the store — audit logs the app never reads already took up 72% of the DB, and as long as they lived in the DB, anyone with DB access could modify or delete them. I chose S3 for Object Lock, permission separation, Glacier, and Athena queries; since it's a **heterogeneous store** that can't share a transaction with the DB, history is kept in the outbox and moved afterward. At just over 3 saves per second (assuming about 1,600 installations of the legacy PC-based SNSB-II test program migrate over), I used our existing PostgreSQL as the queue instead of Kafka.",
                 'Delivery by a separate history service — reading the outbox inside the app would again share connections with requests, so I deployed a separate service on an existing EC2 instance without adding a server. It claims outbox rows in batches with **SKIP LOCKED**, uploads them to S3 (JSON Lines, gzip), and deletes only the rows that succeeded.',
-                'Failure handling — when a batch fails, rows are retried one by one, and a failed row goes to the DLT **only if a later row in the same batch succeeded**, distinguishing an S3 outage from a bad row. Consecutive failures are treated as an outage and retried with 1–60s **exponential backoff**, and graceful shutdown finishes the in-flight batch before exiting. Duplicates that can occur if the service dies after uploading but before deleting rows are filtered by **event_id** at read time, keeping processing idempotent.',
+                'Failure handling — rows that are malformed or larger than the batch cap (16MB) are **picked out before upload and committed to the DLT separately**, and a failed upload retries the **whole batch** with 1–60s **exponential backoff**. S3 calls are capped at 30 seconds to bound how long the transaction stays open, and graceful shutdown finishes the in-flight batch before exiting. Duplicates that can occur if the service dies after uploading but before deleting rows are filtered by **event_id** at read time, keeping processing idempotent.',
+                "Slimmer save path — the state is now computed from each sub-test's type and status only, and rawData is read for just the one health-check questionnaire row the verdict needs. Re-saves with an identical value (83% of re-saves in dev-server data) skip the save, history, and state recalculation, and a `test_sub(test_id, type)` index was added.",
               ],
             },
             {
@@ -143,6 +144,7 @@ const career: ICareer.Payload = {
               type: 'list',
               items: [
                 'Loss under failure — connection-wait timeout 2 → **0**, forced server kill 8,724 → **0**, S3 down for 30s and history service kill -9 → **0** (1,037 / 1,037)',
+                'Slimmer save path (history off) — throughput at 10–200 concurrent savers **12–33 → 79–107 saves/s**, save failures at 200 **41 → 0**',
                 'Target load (k6, 900 users, 50 min) — **zero** history loss, save p95 **10ms**, 1 of 10 DB connections in use',
                 'Traced 1 failure out of 39,523 requests to a race between Tomcat keep-alive and the ALB idle timeout (60s), and changed keep-alive to **75s**',
                 'Under the worst case of 200 users saving back-to-back, a heap dump showed request threads holding parsed rawData JSON trees (2.2MB → ~13MB) while waiting for connections; comparing 1/2/3GB heaps, I settled on a **2GB heap** (throughput 47 → 115 saves/s, zero failures)',
